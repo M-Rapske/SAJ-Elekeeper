@@ -1,5 +1,3 @@
-"""Diagnostics for SAJ Elekeeper without sensitive data."""
-
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
@@ -12,7 +10,6 @@ from .const import CONF_PLANT_NAME, CONF_PLANT_UID, CONF_REGION, DEFAULT_REGION
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict:
-    """Return a compact runtime summary without credentials or raw API data."""
     coordinator = entry.runtime_data.coordinator
     data = coordinator.data
     return {

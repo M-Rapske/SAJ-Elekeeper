@@ -1,12 +1,8 @@
-"""Local models for Elekeeper plant and non-plug device data."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-
-from elekeeper.models import BatteryInfo, EnergyFlow, PlantInfo, PlantStatistics
 
 ScalarValue = str | int | float | bool
 
@@ -90,7 +86,6 @@ _KNOWN_DEVICE_KEYS = _KNOWN_PLANT_KEYS | frozenset(
 
 
 def _as_float(value: Any) -> float | None:
-    """Convert an API value to float when possible."""
     if value is None or value == "":
         return None
     try:
@@ -100,14 +95,12 @@ def _as_float(value: Any) -> float | None:
 
 
 def _as_str(value: Any) -> str | None:
-    """Convert a non-empty API value to the string required by device registry."""
     if value is None or value == "":
         return None
     return str(value)
 
 
 def _first_value(data: Mapping[str, Any], *keys: str) -> Any:
-    """Return the first present non-empty API value."""
     for key in keys:
         value = data.get(key)
         if value is not None and value != "":
@@ -115,10 +108,49 @@ def _first_value(data: Mapping[str, Any], *keys: str) -> Any:
     return None
 
 
+def _first_not_none(*values: Any) -> Any:
+    return next((value for value in values if value is not None), None)
+
+
+def _v2_energy_statistics(data: Mapping[str, Any] | None) -> dict[str, float | None]:
+    entries = data.get("energyDataList") if isinstance(data, Mapping) else None
+    if not isinstance(entries, list):
+        return {}
+
+    by_type = {
+        str(entry.get("dataType") or entry.get("energyType")): entry
+        for entry in entries
+        if isinstance(entry, Mapping)
+        and (entry.get("dataType") or entry.get("energyType"))
+    }
+
+    def value(data_type: str, field: str) -> float | None:
+        entry = by_type.get(data_type)
+        return _as_float(entry.get(field)) if entry else None
+
+    return {
+        "today_pv_energy_kwh": value("PV_ENERGY", "energy1Today"),
+        "total_pv_energy_kwh": value("PV_ENERGY", "energy1Total"),
+        "today_load_energy_kwh": value("LOAD_ENERGY", "energy1Today"),
+        "total_load_energy_kwh": value("LOAD_ENERGY", "energy1Total"),
+        "today_grid_import_kwh": value("BUY_AND_SELL", "energy1Today"),
+        "total_grid_import_kwh": value("BUY_AND_SELL", "energy1Total"),
+        "today_grid_export_kwh": value("BUY_AND_SELL", "energy2Today"),
+        "total_grid_export_kwh": value("BUY_AND_SELL", "energy2Total"),
+        "today_battery_charge_kwh": value("CHARGE_AND_DISCHARGE", "energy1Today"),
+        "total_battery_charge_kwh": value("CHARGE_AND_DISCHARGE", "energy1Total"),
+        "today_battery_discharge_kwh": value(
+            "CHARGE_AND_DISCHARGE", "energy2Today"
+        ),
+        "total_battery_discharge_kwh": value(
+            "CHARGE_AND_DISCHARGE", "energy2Total"
+        ),
+    }
+
+
 def _scalar_values(
     raw_sources: Mapping[str, Mapping[str, Any]], known_keys: frozenset[str]
 ) -> dict[str, ScalarValue]:
-    """Expose non-standard scalar API fields without credentials or duplicates."""
     values: dict[str, ScalarValue] = {}
     for source, data in raw_sources.items():
         for key, value in data.items():
@@ -137,11 +169,8 @@ def _scalar_values(
 
 
 def is_smart_plug(data: Mapping[str, Any]) -> bool:
-    """Identify Smart Plugs so this integration never creates their entities."""
     smart_device_type = data.get("smartDeviceType")
     if smart_device_type is not None:
-        # V2 uses a stable numeric device type: 1 is a Smart Plug, while the
-        # AC011K Wallbox is type 6.
         return str(smart_device_type) == "1"
 
     description = " ".join(
@@ -162,7 +191,6 @@ def is_smart_plug(data: Mapping[str, Any]) -> bool:
 
 
 def is_wallbox(data: Mapping[str, Any]) -> bool:
-    """Identify Elekeeper's V2 EV Charger device category."""
     if str(data.get("smartDeviceType")) == "6":
         return True
     description = " ".join(
@@ -173,8 +201,14 @@ def is_wallbox(data: Mapping[str, Any]) -> bool:
 
 
 @dataclass(frozen=True)
+class ElekeeperPlantInfo:
+
+    name: str | None = None
+    primary_device_sn: str | None = None
+
+
+@dataclass(frozen=True)
 class ElekeeperDevice:
-    """A non-plug component reported by Elekeeper."""
 
     serial: str
     name: str | None = None
@@ -193,7 +227,6 @@ class ElekeeperDevice:
 
     @classmethod
     def from_raw(cls, data: Mapping[str, Any]) -> ElekeeperDevice | None:
-        """Create a device model from a V1 device or battery-list row."""
         if is_smart_plug(data):
             return None
         serial = _first_value(data, "deviceSn", "batterySn", "sn")
@@ -274,18 +307,15 @@ class ElekeeperDevice:
 
     @property
     def additional_values(self) -> dict[str, ScalarValue]:
-        """Return scalar device values not represented by a standard sensor."""
         return _scalar_values({"api": self.raw}, _KNOWN_DEVICE_KEYS)
 
     @property
     def is_wallbox(self) -> bool:
-        """Return whether this component is an Elekeeper EV Charger."""
         return is_wallbox(self.raw)
 
 
 @dataclass(frozen=True)
 class ElekeeperPlantData:
-    """Current plant power, energy, battery, weather, and component data."""
 
     uid: str
     name: str | None = None
@@ -323,51 +353,120 @@ class ElekeeperPlantData:
     def from_api(
         cls,
         plant_uid: str,
-        plant_info: PlantInfo,
-        statistics: PlantStatistics,
-        flow: EnergyFlow,
-        battery: BatteryInfo | None,
+        plant_info: ElekeeperPlantInfo,
+        statistics: Any | None,
+        flow: Any | None,
+        battery: Any | None,
         weather: Mapping[str, Any] | None,
         devices: tuple[ElekeeperDevice, ...],
+        *,
+        v2_statistics: Mapping[str, Any] | None = None,
+        v2_flow: Mapping[str, Any] | None = None,
     ) -> ElekeeperPlantData:
-        """Build the stable live-data model from client endpoint results."""
+        v2_energy = _v2_energy_statistics(v2_statistics)
+        v2_flow = v2_flow or {}
+
+        def flow_value(*keys: str) -> float | None:
+            return _as_float(_first_value(v2_flow, *keys))
+
         return cls(
             uid=plant_uid,
             name=plant_info.name,
             device_sn=plant_info.primary_device_sn,
-            updated_at=statistics.updated_at,
-            mode=(battery.mode if battery else None) or statistics.mode,
-            # ``powerNow`` can be a stale zero on the statistics endpoint;
-            # the live energy-flow endpoint is the more current source.
-            pv_power_w=flow.pv_power_w or statistics.pv_power_w,
-            load_power_w=flow.load_power_w,
-            grid_power_w=flow.grid_power_w,
-            grid_direction=flow.grid_direction,
-            battery_power_w=battery.power_w if battery else None,
+            updated_at=_as_str(_first_value(v2_flow, "updateDate", "dataTime"))
+            or (statistics.updated_at if statistics else None),
+            mode=(battery.mode if battery else None)
+            or _as_str(_first_value(v2_flow, "userModeName", "modeName"))
+            or (statistics.mode if statistics else None),
+            pv_power_w=_first_not_none(
+                flow_value("totalPvPower", "solarPower"),
+                flow.pv_power_w if flow else None,
+                statistics.pv_power_w if statistics else None,
+            ),
+            load_power_w=_first_not_none(
+                flow_value("totalLoadPowerwatt", "loadPower"),
+                flow.load_power_w if flow else None,
+            ),
+            grid_power_w=_first_not_none(
+                flow_value("sysGridPowerwatt", "gridPower"),
+                flow.grid_power_w if flow else None,
+            ),
+            grid_direction=_as_str(
+                _first_value(v2_flow, "gridDirectionName", "gridDirection")
+            )
+            or (flow.grid_direction if flow else None),
+            battery_power_w=_first_not_none(
+                flow_value("batPower", "batteryPower"),
+                battery.power_w if battery else None,
+            ),
             battery_direction=(battery.direction if battery else None)
-            or flow.battery_direction,
-            battery_soc_percent=battery.soc_percent if battery else None,
+            or _as_str(
+                _first_value(v2_flow, "batteryDirectionName", "batteryDirection")
+            )
+            or (flow.battery_direction if flow else None),
+            battery_soc_percent=_first_not_none(
+                flow_value("batEnergyPercent", "batterySoc"),
+                battery.soc_percent if battery else None,
+            ),
             battery_soh_percent=battery.soh_percent if battery else None,
             battery_voltage_v=battery.voltage_v if battery else None,
             battery_current_a=battery.current_a if battery else None,
             battery_temperature_c=battery.temperature if battery else None,
-            self_use_power_w=flow.self_use_power_w,
-            today_pv_energy_kwh=statistics.today_pv_energy_kwh,
-            today_load_energy_kwh=statistics.today_load_energy_kwh,
-            today_grid_import_kwh=statistics.today_grid_import_kwh,
-            today_grid_export_kwh=statistics.today_grid_export_kwh,
-            today_battery_charge_kwh=statistics.today_battery_charge_kwh,
-            today_battery_discharge_kwh=statistics.today_battery_discharge_kwh,
-            total_pv_energy_kwh=statistics.total_pv_energy_kwh,
-            total_load_energy_kwh=statistics.total_load_energy_kwh,
-            total_grid_import_kwh=statistics.total_grid_import_kwh,
-            total_grid_export_kwh=statistics.total_grid_export_kwh,
-            total_battery_charge_kwh=statistics.total_battery_charge_kwh,
-            total_battery_discharge_kwh=statistics.total_battery_discharge_kwh,
+            self_use_power_w=flow.self_use_power_w if flow else None,
+            today_pv_energy_kwh=_first_not_none(
+                v2_energy.get("today_pv_energy_kwh"),
+                statistics.today_pv_energy_kwh if statistics else None,
+            ),
+            today_load_energy_kwh=_first_not_none(
+                v2_energy.get("today_load_energy_kwh"),
+                statistics.today_load_energy_kwh if statistics else None,
+            ),
+            today_grid_import_kwh=_first_not_none(
+                v2_energy.get("today_grid_import_kwh"),
+                statistics.today_grid_import_kwh if statistics else None,
+            ),
+            today_grid_export_kwh=_first_not_none(
+                v2_energy.get("today_grid_export_kwh"),
+                statistics.today_grid_export_kwh if statistics else None,
+            ),
+            today_battery_charge_kwh=_first_not_none(
+                v2_energy.get("today_battery_charge_kwh"),
+                statistics.today_battery_charge_kwh if statistics else None,
+            ),
+            today_battery_discharge_kwh=_first_not_none(
+                v2_energy.get("today_battery_discharge_kwh"),
+                statistics.today_battery_discharge_kwh if statistics else None,
+            ),
+            total_pv_energy_kwh=_first_not_none(
+                v2_energy.get("total_pv_energy_kwh"),
+                statistics.total_pv_energy_kwh if statistics else None,
+            ),
+            total_load_energy_kwh=_first_not_none(
+                v2_energy.get("total_load_energy_kwh"),
+                statistics.total_load_energy_kwh if statistics else None,
+            ),
+            total_grid_import_kwh=_first_not_none(
+                v2_energy.get("total_grid_import_kwh"),
+                statistics.total_grid_import_kwh if statistics else None,
+            ),
+            total_grid_export_kwh=_first_not_none(
+                v2_energy.get("total_grid_export_kwh"),
+                statistics.total_grid_export_kwh if statistics else None,
+            ),
+            total_battery_charge_kwh=_first_not_none(
+                v2_energy.get("total_battery_charge_kwh"),
+                statistics.total_battery_charge_kwh if statistics else None,
+            ),
+            total_battery_discharge_kwh=_first_not_none(
+                v2_energy.get("total_battery_discharge_kwh"),
+                statistics.total_battery_discharge_kwh if statistics else None,
+            ),
             devices=devices,
             raw={
-                "statistics": statistics.raw,
-                "flow": flow.raw,
+                "statistics": statistics.raw if statistics else {},
+                "flow": flow.raw if flow else {},
+                "v2_statistics": dict(v2_statistics or {}),
+                "v2_flow": dict(v2_flow),
                 "battery": battery.raw if battery else {},
                 "weather": dict(weather or {}),
             },
@@ -375,5 +474,4 @@ class ElekeeperPlantData:
 
     @property
     def additional_values(self) -> dict[str, ScalarValue]:
-        """Return scalar plant data not covered by the standard entities."""
         return _scalar_values(self.raw, _KNOWN_PLANT_KEYS)

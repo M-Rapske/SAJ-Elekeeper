@@ -1,12 +1,16 @@
 {
   "domain": "saj_elekeeper",
   "name": "SAJ Elekeeper",
-  "documentation": "https://github.com/M-Rapske/SAJ-Elekeeper",
-  "issue_tracker": "https://github.com/M-Rapske/SAJ-Elekeeper/issues",
-  "codeowners": ["@M-Rapske"],
+  "codeowners": [
+    "@M-Rapske"
+  ],
   "config_flow": true,
+  "documentation": "https://github.com/M-Rapske/SAJ-Elekeeper",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "requirements": ["pysaj-elekeeper==0.0.10"],
-  "version": "1.0.7"
+  "issue_tracker": "https://github.com/M-Rapske/SAJ-Elekeeper/issues",
+  "requirements": [
+    "cryptography>=42.0.0"
+  ],
+  "version": "1.2.2"
 }

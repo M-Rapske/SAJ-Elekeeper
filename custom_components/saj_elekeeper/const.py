@@ -1,5 +1,3 @@
-"""Constants for the SAJ Elekeeper integration."""
-
 from datetime import timedelta
 from typing import Final
 

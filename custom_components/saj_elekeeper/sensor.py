@@ -1,5 +1,3 @@
-"""Sensor entities for SAJ Elekeeper plants and non-plug components."""
-
 from __future__ import annotations
 
 import re
@@ -230,7 +228,6 @@ _LOAD_KEYS = frozenset({"load_power_w", "today_load_energy_kwh", "total_load_ene
 
 
 def _plant_device_group(sensor_key: str) -> str:
-    """Return the virtual device group owning a plant-level sensor."""
     if sensor_key in _PV_KEYS:
         return "pv"
     if sensor_key in _GRID_KEYS:
@@ -247,7 +244,6 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up all non-plug entities reported for one Elekeeper plant."""
     coordinator: ElekeeperDataUpdateCoordinator = entry.runtime_data.coordinator
     plant = coordinator.data
     entities: list[SensorEntity] = [
@@ -270,14 +266,12 @@ async def async_setup_entry(
 
 
 def _humanize_api_key(key: str) -> str:
-    """Turn an API field name into a readable entity name."""
     key = key.replace("__", " ")
     key = re.sub(r"(?<!^)(?=[A-Z])", " ", key)
     return key.replace("_", " ").strip().title()
 
 
 class _ElekeeperEntity(CoordinatorEntity[ElekeeperDataUpdateCoordinator], SensorEntity):
-    """Shared device-registration behavior for Elekeeper sensor entities."""
 
     _attr_has_entity_name = True
 
@@ -291,7 +285,6 @@ class _ElekeeperEntity(CoordinatorEntity[ElekeeperDataUpdateCoordinator], Sensor
         )
 
     def _plant_group_device_info(self, group: str) -> DeviceInfo:
-        """Register PV, grid, battery, and load as their own HA devices."""
         if group == "plant":
             return self._plant_device_info()
 
@@ -313,7 +306,6 @@ class _ElekeeperEntity(CoordinatorEntity[ElekeeperDataUpdateCoordinator], Sensor
 
 
 class ElekeeperPlantSensor(_ElekeeperEntity):
-    """Represent one known live plant metric."""
 
     def __init__(
         self,
@@ -336,7 +328,6 @@ class ElekeeperPlantSensor(_ElekeeperEntity):
 
 
 class ElekeeperPlantApiSensor(_ElekeeperEntity):
-    """Represent a scalar API value not covered by the known plant schema."""
 
     _attr_entity_registry_enabled_default = False
 
@@ -356,7 +347,6 @@ class ElekeeperPlantApiSensor(_ElekeeperEntity):
 
 
 class _ElekeeperDeviceEntity(_ElekeeperEntity):
-    """Shared behavior for one non-plug Elekeeper component."""
 
     def __init__(self, coordinator: ElekeeperDataUpdateCoordinator, serial: str) -> None:
         super().__init__(coordinator)
@@ -404,7 +394,6 @@ class _ElekeeperDeviceEntity(_ElekeeperEntity):
 
 
 class ElekeeperDeviceSensor(_ElekeeperDeviceEntity):
-    """Represent one standard metric of a non-plug component."""
 
     def __init__(
         self,
@@ -423,7 +412,6 @@ class ElekeeperDeviceSensor(_ElekeeperDeviceEntity):
 
 
 class ElekeeperDeviceApiSensor(_ElekeeperDeviceEntity):
-    """Represent a scalar device API value outside the standard schema."""
 
     _attr_entity_registry_enabled_default = False
 

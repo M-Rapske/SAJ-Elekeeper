@@ -1,15 +1,12 @@
-"""Data coordinator for SAJ Elekeeper."""
-
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Mapping
 from datetime import timedelta
 import logging
 from typing import Any, Final, TypeVar
 
 import httpx
-from elekeeper import SajApiError, SajAuthError, SajClient
-from elekeeper.models import BatteryInfo, EnergyFlow, PlantInfo, PlantStatistics
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -17,8 +14,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import async_create_client, async_post_v2
+from .api import (
+    ElekeeperApiError,
+    ElekeeperAuthenticationError,
+    ElekeeperInvalidResponseError,
+    ElekeeperV2Client,
+    async_authenticate_v2,
+    async_create_client,
+    async_post_v2,
+)
 from .const import (
+    CONF_PLANT_NAME,
     CONF_PLANT_UID,
     CONF_REGION,
     CONF_SCAN_INTERVAL_MINUTES,
@@ -28,19 +34,31 @@ from .const import (
     MAX_SCAN_INTERVAL_MINUTES,
     MIN_SCAN_INTERVAL_MINUTES,
 )
-from .models import ElekeeperDevice, ElekeeperPlantData, is_smart_plug
+from .models import (
+    ElekeeperDevice,
+    ElekeeperPlantData,
+    ElekeeperPlantInfo,
+    is_smart_plug,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _AUTH_STATUS_CODES: Final = {401, 403}
 _LOGIN_REQUIRED_API_CODE: Final = 10002
+_PLANT_CAPABILITY_V3_PATH: Final = "/api/v2/monitor/plant/getPlantCapabilityV3"
+_PLANT_ENERGY_FLOW_V2_PATH: Final = (
+    "/api/v2/monitor/plantHome/getDeviceEnergyFlowDiagram"
+)
+_PLANT_ENERGY_STATISTICS_V2_PATH: Final = (
+    "/api/v2/monitor/plantHome/getPlantEnergyStatistics"
+)
 _SMART_DEVICE_LIST_PATH: Final = "/api/v2/monitor/plantDevice/listSmartDeviceForWeb"
+_PLANT_DEVICE_LIST_PATH: Final = "/api/v2/monitor/plantDevice/listForWeb"
 _T = TypeVar("_T")
 
 
 def _device_discovery_rows(
     source: Mapping[str, Any] | list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
-    """Return a redacted summary of discovered API rows for diagnostics."""
     rows = source.get("list") if isinstance(source, Mapping) else source
     if not isinstance(rows, list):
         return []
@@ -61,16 +79,14 @@ def _device_discovery_rows(
     return summary
 
 
-def _is_login_required_error(error: SajApiError) -> bool:
-    """Return whether Elekeeper asks the client to authenticate again."""
+def _is_login_required_error(error: ElekeeperApiError) -> bool:
     error_code = getattr(error, "code", getattr(error, "error_code", None))
-    return error_code == _LOGIN_REQUIRED_API_CODE or (
-        f"SAJ API error {_LOGIN_REQUIRED_API_CODE}:" in str(error)
+    return str(error_code) == str(_LOGIN_REQUIRED_API_CODE) or (
+        f"Elekeeper API error {_LOGIN_REQUIRED_API_CODE}:" in str(error)
     )
 
 
 def _get_scan_interval(entry: ConfigEntry) -> timedelta:
-    """Return the configured whole-minute polling interval."""
     try:
         minutes = int(entry.options.get(CONF_SCAN_INTERVAL_MINUTES))
     except (TypeError, ValueError):
@@ -80,12 +96,10 @@ def _get_scan_interval(entry: ConfigEntry) -> timedelta:
 
 
 class ElekeeperDataUpdateCoordinator(DataUpdateCoordinator[ElekeeperPlantData]):
-    """Fetch non-plug live data for one Elekeeper plant."""
 
     config_entry: ConfigEntry
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        """Initialize the coordinator without contacting the cloud."""
         super().__init__(
             hass,
             _LOGGER,
@@ -95,140 +109,186 @@ class ElekeeperDataUpdateCoordinator(DataUpdateCoordinator[ElekeeperPlantData]):
             always_update=False,
         )
         self.config_entry = entry
-        self._client: SajClient | None = None
+        self._client: ElekeeperV2Client | None = None
         self._org_code: str | None = None
         self.last_optional_errors: dict[str, str] = {}
         self.device_discovery: dict[str, list[dict[str, Any]]] = {}
 
     async def _async_setup(self) -> None:
-        """Authenticate once before the initial data refresh."""
         self._client = await async_create_client(
             self.hass,
             region=self.config_entry.data.get(CONF_REGION, DEFAULT_REGION),
         )
-        await self._async_authenticate()
+        try:
+            await self._async_authenticate()
+        except UpdateFailed as err:
+            _LOGGER.debug("Elekeeper login response was invalid; retrying once: %s", err)
+            await asyncio.sleep(2)
+            await self._async_authenticate()
 
     async def _async_authenticate(self) -> None:
-        """Authenticate without ever logging credentials."""
         if self._client is None:
             self._client = await async_create_client(
                 self.hass,
                 region=self.config_entry.data.get(CONF_REGION, DEFAULT_REGION),
             )
         try:
-            await self._client.authenticate(
+            await async_authenticate_v2(
+                self._client,
                 self.config_entry.data[CONF_USERNAME],
                 self.config_entry.data[CONF_PASSWORD],
             )
-            self._org_code = None
-        except (SajAuthError, SajApiError) as err:
+            self._org_code = self._client.org_code
+        except ElekeeperAuthenticationError as err:
             raise ConfigEntryAuthFailed("Elekeeper rejected the credentials") from err
-        except httpx.HTTPError as err:
+        except ElekeeperApiError as err:
+            raise UpdateFailed(f"Unable to authenticate with Elekeeper: {err}") from err
+        except (ElekeeperInvalidResponseError, httpx.HTTPError, ValueError) as err:
             raise UpdateFailed(f"Unable to authenticate with Elekeeper: {err}") from err
 
     async def _async_update_data(self) -> ElekeeperPlantData:
-        """Request data, retrying once after token expiry."""
         try:
             return await self._async_fetch_data()
-        except SajAuthError as err:
-            raise ConfigEntryAuthFailed("Elekeeper authentication expired") from err
-        except SajApiError as err:
+        except ElekeeperAuthenticationError:
+            pass
+        except ElekeeperApiError as err:
             if not _is_login_required_error(err):
                 raise UpdateFailed(f"Error communicating with Elekeeper: {err}") from err
         except httpx.HTTPStatusError as err:
             if err.response.status_code not in _AUTH_STATUS_CODES:
                 raise UpdateFailed(f"Error communicating with Elekeeper: {err}") from err
+        except (ElekeeperInvalidResponseError, ValueError) as err:
+            _LOGGER.debug("Elekeeper returned an invalid response; retrying once: %s", err)
         except httpx.HTTPError as err:
             raise UpdateFailed(f"Error communicating with Elekeeper: {err}") from err
 
         await self._async_authenticate()
         try:
             return await self._async_fetch_data()
-        except SajAuthError as err:
-            raise ConfigEntryAuthFailed("Elekeeper authentication expired") from err
-        except (SajApiError, httpx.HTTPError) as err:
+        except (
+            ElekeeperInvalidResponseError,
+            ElekeeperApiError,
+            httpx.HTTPError,
+            ValueError,
+        ) as err:
             raise UpdateFailed(f"Error communicating with Elekeeper: {err}") from err
 
     async def _async_fetch_data(self) -> ElekeeperPlantData:
-        """Collect stable power, energy, battery, and non-plug device data."""
         if self._client is None:
             raise RuntimeError("Elekeeper client was not initialized")
 
         self.last_optional_errors = {}
         plant_uid = self.config_entry.data[CONF_PLANT_UID]
-        login_info = await self._client.get_login_info()
-        org_code = login_info.raw.get("orgCode")
-        if isinstance(org_code, str):
-            self._org_code = org_code
-        plant_info = await self._client.get_plant_info(plant_uid)
-        device_sn = plant_info.primary_device_sn
-        statistics = await self._client.get_plant_statistics_data(
-            plant_uid, device_sn=device_sn
+        capability = await async_post_v2(
+            self._client,
+            _PLANT_CAPABILITY_V3_PATH,
+            {"plantUid": plant_uid},
+            org_code=self._org_code,
         )
-        flow = await self._client.get_device_energy_flow(plant_uid, device_sn=device_sn)
+        capability_data = (
+            (capability.get("plantCapability") or capability)
+            if isinstance(capability, Mapping)
+            else None
+        )
+        selected_device = (
+            capability_data.get("selectedSn")
+            if isinstance(capability_data, Mapping)
+            else None
+        )
+        if not isinstance(selected_device, Mapping) and isinstance(
+            capability_data, Mapping
+        ):
+            sn_list = capability_data.get("snList")
+            if isinstance(sn_list, list):
+                selected_device = next(
+                    (item for item in sn_list if isinstance(item, Mapping)),
+                    None,
+                )
+        flow_request: dict[str, Any] = {"plantUid": plant_uid}
+        statistics_request: dict[str, Any] = {"plantUid": plant_uid}
+        if isinstance(selected_device, Mapping):
+            selected_sn = selected_device.get("sn")
+            selected_sn_type = selected_device.get("snType")
+            if selected_sn is not None:
+                flow_request["sn"] = selected_sn
+                statistics_request["sn"] = selected_sn
+            if selected_sn_type is not None:
+                flow_request["snType"] = selected_sn_type
+                statistics_request["snType"] = selected_sn_type
+            sub_inverter_sn = selected_device.get("subInverterSn")
+            if sub_inverter_sn is not None:
+                flow_request["subInverterSn"] = sub_inverter_sn
+        device_sn = (
+            str(selected_device["sn"])
+            if isinstance(selected_device, Mapping)
+            and selected_device.get("sn") not in (None, "")
+            else None
+        )
 
-        battery = await self._optional_call(
-            "battery",
-            self._client.get_one_device_battery_info(device_sn)
-            if device_sn
-            else None,
+        v2_flow = await async_post_v2(
+            self._client,
+            _PLANT_ENERGY_FLOW_V2_PATH,
+            flow_request,
+            org_code=self._org_code,
         )
-        weather = await self._optional_call(
-            "weather", self._client.get_current_weather(plant_uid)
+        v2_statistics = await async_post_v2(
+            self._client,
+            _PLANT_ENERGY_STATISTICS_V2_PATH,
+            statistics_request,
+            org_code=self._org_code,
         )
+
         device_list = await self._optional_call(
-            "device_list",
-            self._client.get_device_list(
-                plant_uid,
-                page_size=100,
-                search_office_id_arr=login_info.office_id,
-            ),
-        )
-        battery_list = await self._optional_call(
-            "battery_list",
-            self._client.get_battery_list(
-                plant_uid,
-                page_size=100,
-                search_office_id_arr=login_info.office_id,
-            ),
+            "plant_device_list_v2", self._async_fetch_v2_plant_devices(plant_uid)
         )
         smart_device_list = await self._optional_call(
             "smart_device_list", self._async_fetch_v2_smart_devices(plant_uid)
         )
         self.device_discovery = {
-            "v1_devices": _device_discovery_rows(device_list),
-            "v1_batteries": _device_discovery_rows(battery_list),
+            "v2_devices": _device_discovery_rows(
+                device_list if isinstance(device_list, list) else []
+            ),
             "v2_smart_devices": _device_discovery_rows(
                 smart_device_list if isinstance(smart_device_list, list) else []
             ),
         }
         _LOGGER.debug("Elekeeper device discovery: %s", self.device_discovery)
         devices = await self._async_build_devices(
-            plant_uid,
-            device_list,
-            battery_list,
+            device_list if isinstance(device_list, list) else [],
             smart_device_list if isinstance(smart_device_list, list) else [],
         )
 
         return ElekeeperPlantData.from_api(
             plant_uid,
-            plant_info,
-            statistics,
-            flow,
-            battery if isinstance(battery, BatteryInfo) else None,
-            weather if isinstance(weather, Mapping) else None,
+            ElekeeperPlantInfo(
+                name=self.config_entry.data.get(CONF_PLANT_NAME, plant_uid),
+                primary_device_sn=device_sn,
+            ),
+            None,
+            None,
+            None,
+            None,
             devices,
+            v2_statistics=(
+                v2_statistics if isinstance(v2_statistics, Mapping) else None
+            ),
+            v2_flow=v2_flow if isinstance(v2_flow, Mapping) else None,
         )
 
     async def _optional_call(
         self, name: str, request: Awaitable[_T] | None
     ) -> _T | None:
-        """Run a nonessential endpoint without failing all primary entities."""
         if request is None:
             return None
         try:
             return await request
-        except (SajApiError, httpx.HTTPError) as err:
+        except (
+            ElekeeperAuthenticationError,
+            ElekeeperInvalidResponseError,
+            ElekeeperApiError,
+            httpx.HTTPError,
+            ValueError,
+        ) as err:
             self.last_optional_errors[name] = str(err)
             _LOGGER.debug("Elekeeper optional endpoint %s failed: %s", name, err)
             return None
@@ -236,7 +296,6 @@ class ElekeeperDataUpdateCoordinator(DataUpdateCoordinator[ElekeeperPlantData]):
     async def _async_fetch_v2_smart_devices(
         self, plant_uid: str
     ) -> list[dict[str, Any]]:
-        """Return V2 smart devices, such as the Elekeeper Wallbox, but not plugs."""
         if self._client is None:
             return []
         response = await async_post_v2(
@@ -250,44 +309,43 @@ class ElekeeperDataUpdateCoordinator(DataUpdateCoordinator[ElekeeperPlantData]):
             return []
         return [device for device in devices if isinstance(device, dict)]
 
+    async def _async_fetch_v2_plant_devices(
+        self, plant_uid: str
+    ) -> list[dict[str, Any]]:
+        if self._client is None:
+            return []
+        response = await async_post_v2(
+            self._client,
+            _PLANT_DEVICE_LIST_PATH,
+            {"plantUid": plant_uid, "pageNo": 1, "pageSize": 100},
+            org_code=self._org_code,
+        )
+        devices = next(
+            (
+                response.get(key)
+                for key in ("list", "deviceList", "records")
+                if isinstance(response.get(key), list)
+            ),
+            [],
+        )
+        return [device for device in devices if isinstance(device, dict)]
+
     async def _async_build_devices(
         self,
-        plant_uid: str,
-        device_list: Mapping[str, Any] | None,
-        battery_list: Mapping[str, Any] | None,
+        device_list: list[dict[str, Any]],
         smart_device_list: list[dict[str, Any]],
     ) -> tuple[ElekeeperDevice, ...]:
-        """Merge V1 device details and battery rows, excluding every Smart Plug."""
-        if self._client is None:
-            return ()
 
         raw_devices: dict[str, dict[str, Any]] = {}
-        for source in (device_list, battery_list):
-            for row in (source or {}).get("list") or []:
-                if not isinstance(row, Mapping) or is_smart_plug(row):
-                    continue
-                serial = row.get("deviceSn") or row.get("batterySn")
-                if serial:
-                    raw_devices.setdefault(str(serial), {}).update(row)
-
-        for row in smart_device_list:
+        for row in [*device_list, *smart_device_list]:
             if is_smart_plug(row):
                 continue
-            serial = row.get("deviceSn")
+            serial = row.get("deviceSn") or row.get("batterySn") or row.get("sn")
             if serial:
                 raw_devices.setdefault(str(serial), {}).update(row)
 
         devices: list[ElekeeperDevice] = []
-        for serial, raw in raw_devices.items():
-            if raw.get("smartDeviceType") is None:
-                detail = await self._optional_call(
-                    f"device_{serial}", self._client.get_one_device_info(serial)
-                )
-                if detail is not None:
-                    raw.update(detail.raw)
-            # The V2 detail endpoint is Smart-Plug-specific and can return a
-            # plug payload for a Wallbox serial. Its list row is therefore
-            # intentionally used unchanged for all V2 smart devices.
+        for raw in raw_devices.values():
             device = ElekeeperDevice.from_raw(raw)
             if device is not None:
                 devices.append(device)
@@ -295,6 +353,5 @@ class ElekeeperDataUpdateCoordinator(DataUpdateCoordinator[ElekeeperPlantData]):
         return tuple(devices)
 
     async def async_close(self) -> None:
-        """Close the underlying HTTP client when the config entry unloads."""
         if self._client is not None:
             await self._client.aclose()
