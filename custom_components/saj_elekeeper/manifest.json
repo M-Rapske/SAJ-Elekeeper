@@ -9,8 +9,6 @@
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/M-Rapske/SAJ-Elekeeper/issues",
-  "requirements": [
-    "cryptography>=42.0.0"
-  ],
+  "requirements": [],
   "version": "1.2.2"
 }
