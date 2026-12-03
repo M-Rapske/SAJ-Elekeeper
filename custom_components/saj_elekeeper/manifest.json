@@ -1,6 +1,11 @@
 {
   "domain": "saj_elekeeper",
   "name": "SAJ Elekeeper",
+  "categories": [
+    "energy.solar_batteries",
+    "energy.meters_monitoring",
+    "energy.ev_charging"
+  ],
   "codeowners": [
     "@M-Rapske"
   ],
