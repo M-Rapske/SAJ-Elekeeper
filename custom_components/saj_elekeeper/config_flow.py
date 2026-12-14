@@ -184,6 +184,43 @@ class SajElekeeperConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            new_data = {**entry.data, **user_input}
+            try:
+                plants = await _async_validate_account(self.hass, new_data)
+            except ElekeeperAuthenticationError:
+                errors["base"] = "invalid_auth"
+            except (
+                ElekeeperApiError,
+                ElekeeperInvalidResponseError,
+                httpx.HTTPError,
+                ValueError,
+            ):
+                errors["base"] = "cannot_connect"
+            else:
+                if all(plant.uid != entry.data[CONF_PLANT_UID] for plant in plants):
+                    errors["base"] = "plant_not_found"
+                else:
+                    return self.async_update_reload_and_abort(entry, data=new_data)
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_USERNAME, default=entry.data.get(CONF_USERNAME, "")
+                    ): str,
+                    vol.Required(CONF_PASSWORD): PASSWORD_SELECTOR,
+                }
+            ),
+            errors=errors,
+        )
+
 class SajElekeeperOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_init(

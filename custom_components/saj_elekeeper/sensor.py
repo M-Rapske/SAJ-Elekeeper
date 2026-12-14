@@ -18,7 +18,8 @@ from homeassistant.const import (
     UnitOfPower,
     UnitOfTemperature,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -123,7 +124,7 @@ PLANT_SENSOR_DESCRIPTIONS += tuple(
         key=key,
         translation_key=translation_key,
         device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL,
+        state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         suggested_display_precision=2,
     )
@@ -155,7 +156,7 @@ DEVICE_SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
         key="charge_energy_kwh",
         translation_key="device_charge_energy",
         device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL,
+        state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         suggested_display_precision=2,
     ),
@@ -163,7 +164,7 @@ DEVICE_SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
         key="today_energy_kwh",
         translation_key="device_today_energy",
         device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL,
+        state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         suggested_display_precision=2,
     ),
@@ -255,12 +256,34 @@ async def async_setup_entry(
 ) -> None:
     coordinator: ElekeeperDataUpdateCoordinator = entry.runtime_data.coordinator
     plant = coordinator.data
+    registry = er.async_get(hass)
+    added_optional: set[str] = set()
+
+    def _optional_sensors() -> list[SensorEntity]:
+        new: list[SensorEntity] = []
+        for description in PLANT_SENSOR_DESCRIPTIONS:
+            if description.key not in _OPTIONAL_PLANT_KEYS or description.key in added_optional:
+                continue
+            unique_id = f"plant_{coordinator.data.uid}_{description.key}"
+            if getattr(coordinator.data, description.key) is None and not registry.async_get_entity_id(
+                "sensor", DOMAIN, unique_id
+            ):
+                continue
+            added_optional.add(description.key)
+            new.append(ElekeeperPlantSensor(coordinator, description))
+        return new
+
+    @callback
+    def _async_add_new_optional_sensors() -> None:
+        if len(added_optional) < len(_OPTIONAL_PLANT_KEYS) and (new := _optional_sensors()):
+            async_add_entities(new)
+
     entities: list[SensorEntity] = [
         ElekeeperPlantSensor(coordinator, description)
         for description in PLANT_SENSOR_DESCRIPTIONS
         if description.key not in _OPTIONAL_PLANT_KEYS
-        or getattr(plant, description.key) is not None
     ]
+    entities.extend(_optional_sensors())
     entities.extend(
         ElekeeperPlantApiSensor(coordinator, key) for key in plant.additional_values
     )
@@ -274,6 +297,7 @@ async def async_setup_entry(
             for key in device.additional_values
         )
     async_add_entities(entities)
+    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_optional_sensors))
 
 
 def _humanize_api_key(key: str) -> str:

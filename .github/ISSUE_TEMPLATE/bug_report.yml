@@ -1,0 +1,55 @@
+name: Bug report / Fehlermeldung
+description: Report a problem with SAJ Elekeeper / Ein Problem mit SAJ Elekeeper melden
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not post passwords, tokens or complete API responses.
+        Bitte keine Passwörter, Tokens oder vollständigen API-Antworten posten.
+  - type: input
+    id: version
+    attributes:
+      label: Integration version / Version der Integration
+      placeholder: "e.g. / z. B. 1.2.5"
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version / Home-Assistant-Version
+      placeholder: "e.g. / z. B. 2026.12.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: region
+    attributes:
+      label: Portal region / Portalregion
+      options:
+        - Europe (eop.saj-electric.com)
+        - Other countries / regions (iop.saj-electric.com)
+        - China (op.saj-electric.cn)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened? / Was ist passiert?
+      description: What did you expect, what happened instead? / Was wurde erwartet, was ist stattdessen passiert?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log / Protokoll
+      description: |
+        Lines containing `custom_components.saj_elekeeper` from Settings → System → Logs.
+        Zeilen mit `custom_components.saj_elekeeper` aus Einstellungen → System → Protokolle.
+      render: text
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / Diagnosedaten
+      description: |
+        Optional: Settings → Devices & services → SAJ Elekeeper → ⋮ → Download diagnostics. Sensitive values are redacted automatically.
+        Optional: Einstellungen → Geräte & Dienste → SAJ Elekeeper → ⋮ → Diagnosedaten herunterladen. Sensible Werte werden automatisch entfernt.

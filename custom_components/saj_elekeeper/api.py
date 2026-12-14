@@ -216,9 +216,15 @@ async def async_authenticate_v2(
             authenticated=False,
         )
     except ElekeeperApiError as err:
-        if _is_rejected_credentials(err):
+        rejected = _is_rejected_credentials(err)
+        _LOGGER.warning(
+            "Elekeeper login failed: code=%s message=%r treated_as=%s",
+            err.code,
+            (err.payload or {}).get("errMsg"),
+            "invalid_credentials" if rejected else "temporary_error",
+        )
+        if rejected:
             raise ElekeeperAuthenticationError(err.code, str(err), err.payload) from err
-        _LOGGER.warning("Elekeeper login failed with a non-credential error: %s", err)
         raise ElekeeperApiError(err.code, str(err), err.payload) from err
 
     data = envelope.get("data")
