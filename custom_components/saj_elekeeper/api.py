@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import date
 from functools import partial
 import json
+import logging
+import re
 from time import time
 from typing import Any
 from uuid import uuid4
@@ -25,6 +27,13 @@ _PLANT_LIST_PATHS = (
 )
 _PASSWORD_KEY = bytes.fromhex("ec1840a7c53cf0709eb784be480379b6")
 _LOGIN_REQUIRED_API_CODE = 10002
+_CREDENTIAL_ERROR_CODES: frozenset[str] = frozenset()
+_CREDENTIAL_ERROR_MESSAGE = re.compile(
+    r"passw|pwd|credential|account|user ?name|user not|not exist|does not exist|"
+    r"incorrect|wrong|invalid user|locked|disabled|frozen|密码|账号|帐号|用户",
+    re.IGNORECASE,
+)
+_LOGGER = logging.getLogger(__name__)
 _PORTAL_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "Chrome/141.0.0.0 Safari/537.36"
@@ -181,6 +190,17 @@ async def _async_post(
     return envelope
 
 
+def _is_rejected_credentials(error: ElekeeperApiError) -> bool:
+    if error.code in (401, 403):
+        return True
+    if str(error.code) in _CREDENTIAL_ERROR_CODES:
+        return True
+    if str(error.code) == str(_LOGIN_REQUIRED_API_CODE):
+        return False
+    message = str(error.payload.get("errMsg") or "") if error.payload else ""
+    return bool(message and _CREDENTIAL_ERROR_MESSAGE.search(message))
+
+
 async def async_authenticate_v2(
     client: ElekeeperV2Client, username: str, password: str
 ) -> None:
@@ -196,13 +216,14 @@ async def async_authenticate_v2(
             authenticated=False,
         )
     except ElekeeperApiError as err:
-        raise ElekeeperAuthenticationError(err.code, str(err), err.payload) from err
+        if _is_rejected_credentials(err):
+            raise ElekeeperAuthenticationError(err.code, str(err), err.payload) from err
+        _LOGGER.warning("Elekeeper login failed with a non-credential error: %s", err)
+        raise ElekeeperApiError(err.code, str(err), err.payload) from err
 
     data = envelope.get("data")
     if not isinstance(data, Mapping) or not isinstance(data.get("token"), str):
-        raise ElekeeperAuthenticationError(
-            None, "Elekeeper did not return an access token", envelope
-        )
+        raise ElekeeperInvalidResponseError("Elekeeper did not return an access token")
     client.token = data["token"]
     refresh_token = data.get("refreshToken")
     client.refresh_token = refresh_token if isinstance(refresh_token, str) else None

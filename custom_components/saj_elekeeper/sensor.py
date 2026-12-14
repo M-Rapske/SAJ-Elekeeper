@@ -225,6 +225,15 @@ _BATTERY_KEYS = frozenset(
     }
 )
 _LOAD_KEYS = frozenset({"load_power_w", "today_load_energy_kwh", "total_load_energy_kwh"})
+_OPTIONAL_PLANT_KEYS = frozenset(
+    {
+        "battery_soh_percent",
+        "battery_voltage_v",
+        "battery_current_a",
+        "battery_temperature_c",
+        "self_use_power_w",
+    }
+)
 
 
 def _plant_device_group(sensor_key: str) -> str:
@@ -249,6 +258,8 @@ async def async_setup_entry(
     entities: list[SensorEntity] = [
         ElekeeperPlantSensor(coordinator, description)
         for description in PLANT_SENSOR_DESCRIPTIONS
+        if description.key not in _OPTIONAL_PLANT_KEYS
+        or getattr(plant, description.key) is not None
     ]
     entities.extend(
         ElekeeperPlantApiSensor(coordinator, key) for key in plant.additional_values

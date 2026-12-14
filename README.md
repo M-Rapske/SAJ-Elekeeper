@@ -20,9 +20,10 @@ Die separate Integration [SAJ Elekeeper Smart Plug](https://github.com/M-Rapske/
 
 ## Unterstützte Daten
 
-- PV-, Last-, Netz-, Batterie- und Eigenverbrauchsleistung – jeweils als getrennte Home-Assistant-Geräte für eine klare Zuordnung
+- PV-, Last-, Netz- und Batterieleistung – jeweils als getrennte Home-Assistant-Geräte für eine klare Zuordnung
 - Tages- und Gesamtenergien für PV, Verbrauch, Netzbezug/-einspeisung sowie Batterie
-- Batterieladezustand, Gesundheitszustand, Spannung, Strom, Temperatur und Betriebsrichtung
+- Batterieladezustand und Betriebsrichtung
+- Gesundheitszustand, Spannung, Strom und Temperatur der Batterie sowie Eigenverbrauchsleistung, sofern die Elekeeper-API sie für die Anlage liefert. Fehlen die Werte, werden diese Sensoren nicht angelegt.
 - Betriebsmodus und Leistungsflussrichtungen
 - Alle nicht als Smart Plug erkannten Geräte aus der API, etwa Wechselrichter, eManager, Batterie und Wallbox; die Wallbox wird als eigenes Gerät angelegt
 - Bekannte Gerätewerte als typisierte Sensoren; zusätzliche, nicht eindeutig benennbare API-Felder werden als deaktivierte Experten-Sensoren angelegt und können bei Bedarf einzeln aktiviert werden
@@ -35,9 +36,10 @@ Smart-Plug-Geräte und deren Werte werden ausdrücklich gefiltert und nicht als 
 
 [![In HACS öffnen](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=M-Rapske&repository=SAJ-Elekeeper&category=integration)
 
-1. HACS → **⋮** → **Benutzerdefinierte Repositories**.
-2. `https://github.com/M-Rapske/SAJ-Elekeeper` als Kategorie **Integration** hinzufügen (oder den Button oben verwenden).
-3. **SAJ Elekeeper** herunterladen und Home Assistant neu starten.
+1. In HACS nach **„SAJ Elekeeper“** suchen (oder den Button oben verwenden).
+2. Herunterladen und Home Assistant neu starten.
+
+Solange die Integration noch nicht in der HACS-Standardliste steht: HACS → **⋮** → **Benutzerdefinierte Repositories** → `https://github.com/M-Rapske/SAJ-Elekeeper` als **Integration** hinzufügen.
 
 ### Manuell
 

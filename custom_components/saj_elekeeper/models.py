@@ -369,6 +369,16 @@ class ElekeeperPlantData:
         def flow_value(*keys: str) -> float | None:
             return _as_float(_first_value(v2_flow, *keys))
 
+        def battery_value(*keys: str) -> float | None:
+            value = flow_value(*keys)
+            if value is not None:
+                return value
+            for device in devices:
+                value = _as_float(_first_value(device.raw, *keys))
+                if value is not None:
+                    return value
+            return None
+
         return cls(
             uid=plant_uid,
             name=plant_info.name,
@@ -408,11 +418,26 @@ class ElekeeperPlantData:
                 flow_value("batEnergyPercent", "batterySoc"),
                 battery.soc_percent if battery else None,
             ),
-            battery_soh_percent=battery.soh_percent if battery else None,
-            battery_voltage_v=battery.voltage_v if battery else None,
-            battery_current_a=battery.current_a if battery else None,
-            battery_temperature_c=battery.temperature if battery else None,
-            self_use_power_w=flow.self_use_power_w if flow else None,
+            battery_soh_percent=_first_not_none(
+                battery_value("batSohPercent", "batterySoh", "soh"),
+                battery.soh_percent if battery else None,
+            ),
+            battery_voltage_v=_first_not_none(
+                battery_value("batVoltage", "batteryVoltage"),
+                battery.voltage_v if battery else None,
+            ),
+            battery_current_a=_first_not_none(
+                battery_value("batCurrent", "batteryCurrent"),
+                battery.current_a if battery else None,
+            ),
+            battery_temperature_c=_first_not_none(
+                battery_value("batTemperature", "batteryTemperature"),
+                battery.temperature if battery else None,
+            ),
+            self_use_power_w=_first_not_none(
+                flow_value("selfUsePower", "selfUsePowerwatt", "selfConsumptionPower"),
+                flow.self_use_power_w if flow else None,
+            ),
             today_pv_energy_kwh=_first_not_none(
                 v2_energy.get("today_pv_energy_kwh"),
                 statistics.today_pv_energy_kwh if statistics else None,
