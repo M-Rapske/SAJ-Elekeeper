@@ -27,12 +27,8 @@ _PLANT_LIST_PATHS = (
 )
 _PASSWORD_KEY = bytes.fromhex("ec1840a7c53cf0709eb784be480379b6")
 _LOGIN_REQUIRED_API_CODE = 10002
-_CREDENTIAL_ERROR_CODES: frozenset[str] = frozenset()
-_CREDENTIAL_ERROR_MESSAGE = re.compile(
-    r"passw|pwd|credential|account|user ?name|user not|not exist|does not exist|"
-    r"incorrect|wrong|invalid user|locked|disabled|frozen|密码|账号|帐号|用户",
-    re.IGNORECASE,
-)
+_CREDENTIAL_ERROR_CODES: frozenset[str] = frozenset({"10003"})
+_CREDENTIAL_ERROR_MESSAGE = re.compile(r"password|密码", re.IGNORECASE)
 _LOGGER = logging.getLogger(__name__)
 _PORTAL_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
