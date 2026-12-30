@@ -132,7 +132,7 @@ async def _async_post(
 
     metadata, headers = _metadata(client)
     payload = {**data, **metadata}
-    if client.token:
+    if authenticated:
         headers["Authorization"] = f"Bearer {client.token}"
     if org_code:
         headers["X-Org-Code"] = org_code
